@@ -83,13 +83,34 @@ function showDashboard(email) {
     }
 }
 
-function handleLogout() {
+async function handleLogout() {
+    try {
+        await fetch('/api/auth/logout', { method: 'POST' });
+    } catch (e) {
+        console.error('Logout failed', e);
+    }
     document.getElementById('dashboardWrapper').classList.remove('active');
     document.getElementById('authWrapper').style.display = 'flex';
     document.body.style.alignItems = '';
     showToast('Signed out successfully');
     showPage('loginPage');
 }
+
+// ===== SESSION CHECK =====
+async function checkSession() {
+    try {
+        const res = await fetch('/api/auth/me');
+        if (res.ok) {
+            const data = await res.json();
+            if (data.ok) {
+                showDashboard(data.data.email);
+            }
+        }
+    } catch (e) {
+        console.error('Session check failed', e);
+    }
+}
+document.addEventListener('DOMContentLoaded', checkSession);
 
 // ===== NAV ITEMS =====
 document.querySelectorAll('.nav-item[data-page]').forEach(item => {
@@ -117,6 +138,7 @@ document.querySelectorAll('.nav-item[data-page]').forEach(item => {
         } else if (page === 'opportunity') {
             document.getElementById('opportunitySection').classList.add('active');
             document.getElementById('pageTitle').textContent = 'Opportunity Management';
+            loadOpportunities(); // Fetch from backend when opening section
         } else if (page === 'reports') {
             document.getElementById('reportsSection').classList.add('active');
             document.getElementById('pageTitle').textContent = 'Reports and Analytics';
@@ -329,7 +351,7 @@ document.getElementById('opportunityModal').addEventListener('click', function(e
 });
 
 // Handle opportunity form submission
-        document.getElementById('opportunityForm').addEventListener('submit', function(e) {
+        document.getElementById('opportunityForm').addEventListener('submit', async function(e) {
             e.preventDefault();
 
             // collect values
@@ -351,60 +373,165 @@ document.getElementById('opportunityModal').addEventListener('click', function(e
             // parse skills
             const skills = skillsRaw.split(',').map(s => s.trim()).filter(Boolean);
 
-            // create opportunity card element
-            const card = document.createElement('div');
-            card.className = 'opportunity-card';
+            const payload = {
+                name, duration, startDate, description, skills, category, futureOpportunities, maxApplicants
+            };
 
-            // header and meta
-            const headerHtml = `
-                <div class="opportunity-card-header">
-                    <h5>${escapeHtml(name)}</h5>
-                    <div class="opportunity-meta">
-                        <span><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>${escapeHtml(duration)}</span>
-                        <span><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>${escapeHtml(startDate)}</span>
-                    </div>
-                </div>
-                <p class="opportunity-description">${escapeHtml(description)}</p>
-            `;
+            const isEdit = this.hasAttribute('data-edit-id');
+            const oppId = this.getAttribute('data-edit-id');
+            const url = isEdit ? `/api/opportunities/${oppId}` : '/api/opportunities';
+            const method = isEdit ? 'PUT' : 'POST';
 
-            // skills tags
-            const skillsHtml = `<div class="opportunity-skills"><div class="opportunity-skills-label">Skills You'll Gain</div><div class="skills-tags">
-                ${skills.map(s => `<span class="skill-tag">${escapeHtml(s)}</span>`).join('')}
-            </div></div>`;
-
-            // footer
-            const applicantsCount = maxApplicants ? `${parseInt(maxApplicants,10)} applicants` : '0 applicants';
-            const footerHtml = `
-                <div class="opportunity-footer">
-                    <span class="applicants-count">${escapeHtml(applicantsCount)}</span>
-                    <button class="view-course-btn" style="width: auto; padding: 8px 16px;">View Details</button>
-                </div>
-            `;
-
-            card.innerHTML = headerHtml + skillsHtml + footerHtml;
-
-            // wire up the View Details button to open details modal
-            const viewBtn = card.querySelector('.view-course-btn');
-            viewBtn.addEventListener('click', function() {
-                openOpportunityDetails(name, {
-                    duration: duration,
-                    startDate: startDate,
-                    description: description,
-                    skills: skills,
-                    applicants: maxApplicants ? parseInt(maxApplicants,10) : 0,
-                    futureOpportunities: futureOpportunities,
-                    prerequisites: ''
+            try {
+                const res = await fetch(url, {
+                    method: method,
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
                 });
-            });
-
-            // append to grid
-            const grid = document.querySelector('.opportunities-grid');
-            if (grid) grid.appendChild(card);
-
-            showToast('Opportunity created successfully!');
-            closeOpportunityModal();
-            this.reset();
+                const data = await res.json();
+                
+                if (data.ok) {
+                    showToast(isEdit ? 'Opportunity updated successfully!' : 'Opportunity created successfully!');
+                    closeOpportunityModal();
+                    this.reset();
+                    this.removeAttribute('data-edit-id');
+                    loadOpportunities(); // refresh list
+                } else {
+                    showToast(data.error || 'Failed to save opportunity');
+                }
+            } catch (err) {
+                showToast('Failed to connect to server');
+            }
         });
+
+        // Load opportunities from backend
+        async function loadOpportunities() {
+            try {
+                const res = await fetch('/api/opportunities');
+                const data = await res.json();
+                
+                if (data.ok) {
+                    const grid = document.querySelector('.opportunities-grid');
+                    grid.innerHTML = ''; // clear current
+                    
+                    if (data.data.length === 0) {
+                        grid.innerHTML = '<div style="grid-column: 1/-1; text-align: center; padding: 40px; color: var(--qf-text-light);">No opportunities found. Create one above!</div>';
+                        return;
+                    }
+                    
+                    data.data.forEach(opp => {
+                        const card = document.createElement('div');
+                        card.className = 'opportunity-card';
+
+                        const applicantsCount = opp.maxApplicants ? `${opp.maxApplicants} applicants max` : 'Open enrollment';
+                        
+                        // Action buttons
+                        const editBtn = document.createElement('button');
+                        editBtn.className = 'action-btn secondary';
+                        editBtn.style.padding = '6px 12px';
+                        editBtn.style.marginRight = '8px';
+                        editBtn.innerHTML = '<svg viewBox="0 0 24 24" style="width:14px;height:14px;margin-right:4px;"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>Edit';
+                        editBtn.onclick = (e) => {
+                            e.stopPropagation();
+                            openEditOpportunity(opp);
+                        };
+
+                        const delBtn = document.createElement('button');
+                        delBtn.className = 'action-btn';
+                        delBtn.style.padding = '6px 12px';
+                        delBtn.style.marginRight = 'auto';
+                        delBtn.style.color = '#e74c3c';
+                        delBtn.style.borderColor = '#e74c3c';
+                        delBtn.style.background = 'transparent';
+                        delBtn.innerHTML = '<svg viewBox="0 0 24 24" style="width:14px;height:14px;margin-right:4px;"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>Delete';
+                        delBtn.onclick = (e) => {
+                            e.stopPropagation();
+                            deleteOpportunity(opp.id);
+                        };
+
+                        const viewBtn = document.createElement('button');
+                        viewBtn.className = 'view-course-btn';
+                        viewBtn.style.width = 'auto';
+                        viewBtn.style.padding = '8px 16px';
+                        viewBtn.textContent = 'View Details';
+                        viewBtn.onclick = () => {
+                            openOpportunityDetails(opp.name, {
+                                duration: opp.duration,
+                                startDate: opp.startDate,
+                                description: opp.description,
+                                skills: opp.skills,
+                                applicants: applicantsCount,
+                                futureOpportunities: opp.futureOpportunities,
+                                prerequisites: ''
+                            });
+                        };
+                        
+                        const actionsDiv = document.createElement('div');
+                        actionsDiv.style.display = 'flex';
+                        actionsDiv.style.alignItems = 'center';
+                        actionsDiv.style.width = '100%';
+                        actionsDiv.appendChild(editBtn);
+                        actionsDiv.appendChild(delBtn);
+                        actionsDiv.appendChild(viewBtn);
+
+                        card.innerHTML = `
+                            <div class="opportunity-card-header">
+                                <h5>${escapeHtml(opp.name)}</h5>
+                                <div class="opportunity-meta">
+                                    <span><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>${escapeHtml(opp.duration)}</span>
+                                    <span><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>${escapeHtml(opp.startDate)}</span>
+                                </div>
+                            </div>
+                            <p class="opportunity-description">${escapeHtml(opp.description)}</p>
+                            <div class="opportunity-skills">
+                                <div class="opportunity-skills-label">Skills You'll Gain</div>
+                                <div class="skills-tags">
+                                    ${opp.skills.map(s => `<span class="skill-tag">${escapeHtml(s)}</span>`).join('')}
+                                </div>
+                            </div>
+                            <div class="opportunity-footer" style="flex-wrap: wrap; gap: 12px; margin-top: auto;"></div>
+                        `;
+                        
+                        card.querySelector('.opportunity-footer').appendChild(actionsDiv);
+                        grid.appendChild(card);
+                    });
+                }
+            } catch (err) {
+                console.error('Failed to load opportunities', err);
+            }
+        }
+
+        function openEditOpportunity(opp) {
+            document.getElementById('oppName').value = opp.name;
+            document.getElementById('oppDuration').value = opp.duration;
+            document.getElementById('oppStartDate').value = opp.startDate;
+            document.getElementById('oppDescription').value = opp.description;
+            document.getElementById('oppSkills').value = opp.skills.join(', ');
+            document.getElementById('oppCategory').value = opp.category;
+            document.getElementById('oppFuture').value = opp.futureOpportunities;
+            if(opp.maxApplicants) document.getElementById('oppMaxApplicants').value = opp.maxApplicants;
+            
+            const form = document.getElementById('opportunityForm');
+            form.setAttribute('data-edit-id', opp.id);
+            openOpportunityModal();
+        }
+
+        async function deleteOpportunity(id) {
+            if (confirm('Are you sure you want to delete this opportunity?')) {
+                try {
+                    const res = await fetch(`/api/opportunities/${id}`, { method: 'DELETE' });
+                    const data = await res.json();
+                    if (data.ok) {
+                        showToast('Opportunity deleted successfully');
+                        loadOpportunities();
+                    } else {
+                        showToast('Failed to delete: ' + (data.error || 'Unknown error'));
+                    }
+                } catch (e) {
+                    showToast('Failed to connect to server');
+                }
+            }
+        }
 
         // small helper to avoid HTML injection when inserting text
         function escapeHtml(str) {
@@ -632,13 +759,14 @@ function filterVerifiers() {
 }
 
 // ===== LOGIN =====
-document.getElementById('loginForm').addEventListener('submit', function(e) {
+document.getElementById('loginForm').addEventListener('submit', async function(e) {
     e.preventDefault();
     clearAllErrors('loginForm');
     let valid = true;
     const email = document.getElementById('loginEmail').value.trim();
     const password = document.getElementById('loginPassword').value.trim();
     const captchaInput = document.getElementById('loginCaptchaInput').value.trim();
+    const rememberMe = document.querySelector('#loginForm .remember-me input').checked;
 
     if (!email || !isValidEmail(email)) { showError('loginEmailErr'); document.getElementById('loginEmail').classList.add('error'); valid = false; }
     if (!password) { showError('loginPasswordErr','Please enter your password'); document.getElementById('loginPassword').classList.add('error'); valid = false; }
@@ -647,13 +775,30 @@ document.getElementById('loginForm').addEventListener('submit', function(e) {
 
     if (!valid) { shakeForm('loginForm'); return; }
 
-    showToast('Login successful! Redirecting...');
-    setTimeout(() => showDashboard(email), 1200);
+    try {
+        const response = await fetch('/api/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email, password, rememberMe })
+        });
+        const data = await response.json();
+        
+        if (data.ok) {
+            showToast('Login successful! Redirecting...');
+            setTimeout(() => showDashboard(data.data.email), 1200);
+        } else {
+            showError('loginPasswordErr', data.error || 'Invalid email or password');
+            shakeForm('loginForm');
+        }
+    } catch (err) {
+        showError('loginPasswordErr', 'Failed to connect to server');
+        shakeForm('loginForm');
+    }
     generateCaptcha('login');
 });
 
 // ===== SIGNUP =====
-document.getElementById('signupForm').addEventListener('submit', function(e) {
+document.getElementById('signupForm').addEventListener('submit', async function(e) {
     e.preventDefault();
     clearAllErrors('signupForm');
     let valid = true;
@@ -671,14 +816,32 @@ document.getElementById('signupForm').addEventListener('submit', function(e) {
     else if (captchaInput !== captchas.signup) { showError('signupCaptchaErr','Captcha does not match.'); valid = false; generateCaptcha('signup'); }
 
     if (!valid) { shakeForm('signupForm'); return; }
-    showToast('Account created successfully!');
-    generateCaptcha('signup');
-    this.reset(); checkStrength('');
-    setTimeout(() => showPage('loginPage'), 1500);
+
+    try {
+        const response = await fetch('/api/auth/signup', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ fullName: name, email, password, confirmPassword })
+        });
+        const data = await response.json();
+        
+        if (data.ok) {
+            showToast('Account created successfully!');
+            generateCaptcha('signup');
+            this.reset(); checkStrength('');
+            setTimeout(() => showPage('loginPage'), 1500);
+        } else {
+            showError('signupEmailErr', data.error || 'Failed to create account');
+            shakeForm('signupForm');
+        }
+    } catch (err) {
+        showError('signupEmailErr', 'Failed to connect to server');
+        shakeForm('signupForm');
+    }
 });
 
 // ===== FORGOT =====
-document.getElementById('forgotForm').addEventListener('submit', function(e) {
+document.getElementById('forgotForm').addEventListener('submit', async function(e) {
     e.preventDefault();
     clearAllErrors('forgotForm');
     let valid = true;
@@ -690,9 +853,22 @@ document.getElementById('forgotForm').addEventListener('submit', function(e) {
     else if (captchaInput !== captchas.forgot) { showError('forgotCaptchaErr','Captcha does not match.'); valid = false; generateCaptcha('forgot'); }
 
     if (!valid) { shakeForm('forgotForm'); return; }
-    showToast('Reset link sent to your email!');
-    generateCaptcha('forgot');
-    this.reset();
+
+    try {
+        await fetch('/api/auth/forgot-password', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email })
+        });
+        
+        // Regardless of server response (ok/fail), show success for security (US-1.3)
+        showToast('Reset link sent to your email!');
+        generateCaptcha('forgot');
+        this.reset();
+    } catch (err) {
+        showError('forgotEmailErr', 'Failed to connect to server');
+        shakeForm('forgotForm');
+    }
 });
 
 // Clear errors on input
